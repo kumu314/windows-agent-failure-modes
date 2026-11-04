@@ -372,3 +372,15 @@ agent_created: true
 - **状态**：**已实测**（11 例判别式 + 四类接收方（bash 展开 / 原生 python / msys 重链接 env / 原生 gh）的逐跳对照 + 两种全局修法的副作用 + 限定模式无效 + gh 前后对照）。**未测**：其他 MSYS2/Cygwin 版本的改写规则与官方文档口径、除 gh 之外其他转发 CLI 的受害面；`MSYS2_ARG_CONV_EXCL` 限定模式无效的根因未查。
 - **验证于**：Windows 11 家庭中文版 10.0.26200.9457（zh-CN）· Git Bash 5.2.37(1)-release(x86_64-pc-msys) · 原生 Windows 版 Python 3.12.10 与 msys 重链接的 `/usr/bin/env`（两者都只做 argv 回显，无副作用）· gh 2.97.0 · 2026-09-23
   （四轮 temp 内探针，读数文件都在本机一次性 temp 目录里、不随包发布：第一轮 8 例（其中两格因脚本自身路径被改写而作废）、第二轮修法对照 + `os.path.exists` 的 `True / False / False` 三行副作用、第三轮 11 例判别式收口（含"不存在仍改""`//F` → `/F`""`/c/Windows/…` → `C:/Windows/…`"）、第四轮逐跳对照（bash 原样 rc=0 / 原生 python 改写 rc=0 / msys 重链接 env 原样 rc=127）。第四轮里 `where.exe` 那一格因它自己的参数语法先报错、正文又是 gbk 乱码，**读数作废未采用**。gh 那条对照是对本包仓库的一次只读 `gh api`，除此之外无写操作、无对真实系统的改动。）
+
+## 20. Git Bash 传输层对内联脚本的两类静默改写：反斜杠折损与 `$` 插值
+
+- **现象**：heredoc（`<<'EOF'` 本应免展开）里写的 `\\s` 到达进程时只剩 `\s`、再折一层变 `s`，`\\n` 变真换行——正则字面量在文件里碎成两行（`node --check` 报 `Invalid regular expression: missing /`）；双引号包着的 `powershell -Command "...$m.Count..."` 里 `$m` 被吃掉，报"必须提供值表达式"。脚本文件"看起来没变"，进程收到的字节已经少了一层转义。
+- **根因**：调用链里存在一层对整条命令串做额外转义处理的包装器——`<<'EOF'` 的防展开保证只在 bash 自身成立，包装层在 bash 之后；`$` 插值同理发生在包装层。**写进脚本的字节 ≠ 进程收到的字节**，diff 文件看不出来。
+- **对策**：凡含反斜杠或 `$` 的脚本**不走命令行内联**——落成 `.mjs`/`.ps1` 文件再执行（文件字节不经包装层）；必须内联时用 `String.fromCharCode(92)` 构造反斜杠、`String.fromCharCode(10)` 构造换行，写完立即 `node --check` / 语法断言。
+- **判定**：
+  ```bash
+  printf '%s' 'a\\sb' | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{console.log('len',d.length,'has-double',d.includes(String.fromCharCode(92,92)))})"
+  # 期望 len=4 has-double=true；若 len=3 或 has-double=false，即传输层在折损反斜杠——此环境下禁止内联含转义的脚本
+  ```
+- **验证于**：Windows 11 家庭中文版 10.0.26200 · Git Bash 5.2.37（msys）+ Node v26.12.1（经 zcode 会话包装层执行）· 2026-10-29（P0-2 施工实测：heredoc 与 `node -e` 双双折损，改 Write 工具落文件后无损）
