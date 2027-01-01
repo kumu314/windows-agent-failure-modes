@@ -12,10 +12,20 @@
 常见写法是 `~/.<客户端名>/skills`，也有统一读 `~/.agents/skills` 的）：
 
 ```bash
-cp -r skills/* ~/.agents/skills/
+# 从仓库根目录运行；仅适用于读取此目录的客户端。已有的同名技能不覆盖。
+dest="$HOME/.agents/skills"
+mkdir -p "$dest" || exit 1
+for skill in skills/*; do
+  name=${skill##*/}
+  if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+    printf '保留已安装的 %s\n' "$name"
+  else
+    cp -R "$skill" "$dest/$name" || exit 1
+  fi
+done
 ```
 
-无需重启；agent 会在匹配的场景自动读取。不想用 agent 的话，当普通故障排查手册读也行——
+安装后可先看目标目录中的 `SKILL.md`。客户端是否即时发现、是否在一条具体请求中触发，应在所用客户端单独确认；必要时新开会话。不想用 agent 的话，当普通故障排查手册读也行——
 多数节末尾有一行独立的**判定**（可以直接贴进终端的命令），少数节把命令写在代码块或内联反引号里。
 确切数字别信某一句话：`python scripts/check.py check` 会把缺判定行、缺环境戳的节逐个列出来，`stats` 给总数。
 
@@ -33,7 +43,6 @@ cp -r skills/* ~/.agents/skills/
 | [agent-runtime-boundaries](skills/agent-runtime-boundaries/SKILL.md) | Agent 自己的环境边界：调用结束回收全部子进程、独立回环与 overlay 临时盘、本地操作报外联错、单命令超时、长任务断点续传、越界写入是等待授权不是失败、共享库的写通道报内部错时先读链尾再重试、派活回显成功而聚合视图仍显示 `(unclaimed)`、共享工作树里未提交的半改让同事的门槛偶发失败 |
 | [chromium-cdp-on-windows](skills/chromium-cdp-on-windows/SKILL.md) | CDP 操控真实 Chrome：默认 profile 禁调试端口、Chrome 不继承环境代理、⛔关掉最后一个 page 会让浏览器整体退出、target 堆积致握手挂起、Cookie 继承的前置顺序、要人参与的流程不能由 agent 起进程 |
 | [stale-output-layers](skills/stale-output-layers/SKILL.md) | "改了没生效"的分层定位：源码 / 构建 / 服务 / 渲染 / 部署五层缓存，再加一层数据快照（只拷主库文件会静默读到旧事务），每层一条独立判据；Service Worker 清理的两个顺序约束、备份放项目内会弄坏构建、收尾要一次真实渲染证据 |
-
 | [mcp-stdio-argument-contract](skills/mcp-stdio-argument-contract/SKILL.md) | MCP stdio 参数契约：手写 JSON-RPC 时参数字段写成 `args` 而非 `arguments`，服务端静默收空参、返回成功却落 `undefined` 空壳；登记后必须回读内容校验，不能只看返回的 seq/id |
 | [agent-exec-discipline](skills/agent-exec-discipline/SKILL.md) | 元规则：根因三分法、开工五问、验证优先于断言、简化优先于手工构造、重复错误止损 |
 | [sandbox-git-gh-pitfalls](skills/sandbox-git-gh-pitfalls/SKILL.md) | 沙箱里 git/gh 的坑：unborn 分支与 ref 消失、GCM 取 token、push OOM 与 postBuffer、`gh pr merge` 静默失败、push exit 128 无输出时改走 Contents API |
