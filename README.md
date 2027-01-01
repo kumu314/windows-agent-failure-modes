@@ -2,7 +2,7 @@
 
 **在 Windows 上跑 AI coding agent 反复踩到的失效模式，以及踩完之后定下的判据。**
 
-10 个 Agent Skill（约定格式：每个目录一份 `SKILL.md`，frontmatter 的 `description` 决定 agent 何时加载它）。
+18 个 Agent Skill（约定格式：每个目录一份 `SKILL.md`，frontmatter 的 `description` 决定 agent 何时加载它）。
 内容只有一类东西：**命令返回成功了，但事情没成**。不是"最佳实践"清单，而是
 "这一天白干了，因为 X" 之后写下来的现象 / 根因 / 对策 / 判定。中文为主，命令示例面向 Windows + Git Bash / PowerShell。
 
@@ -33,6 +33,17 @@ cp -r skills/* ~/.agents/skills/
 | [agent-runtime-boundaries](skills/agent-runtime-boundaries/SKILL.md) | Agent 自己的环境边界：调用结束回收全部子进程、独立回环与 overlay 临时盘、本地操作报外联错、单命令超时、长任务断点续传、越界写入是等待授权不是失败、共享库的写通道报内部错时先读链尾再重试、派活回显成功而聚合视图仍显示 `(unclaimed)`、共享工作树里未提交的半改让同事的门槛偶发失败 |
 | [chromium-cdp-on-windows](skills/chromium-cdp-on-windows/SKILL.md) | CDP 操控真实 Chrome：默认 profile 禁调试端口、Chrome 不继承环境代理、⛔关掉最后一个 page 会让浏览器整体退出、target 堆积致握手挂起、Cookie 继承的前置顺序、要人参与的流程不能由 agent 起进程 |
 | [stale-output-layers](skills/stale-output-layers/SKILL.md) | "改了没生效"的分层定位：源码 / 构建 / 服务 / 渲染 / 部署五层缓存，再加一层数据快照（只拷主库文件会静默读到旧事务），每层一条独立判据；Service Worker 清理的两个顺序约束、备份放项目内会弄坏构建、收尾要一次真实渲染证据 |
+
+| [mcp-stdio-argument-contract](skills/mcp-stdio-argument-contract/SKILL.md) | MCP stdio 参数契约：手写 JSON-RPC 时参数字段写成 `args` 而非 `arguments`，服务端静默收空参、返回成功却落 `undefined` 空壳；登记后必须回读内容校验，不能只看返回的 seq/id |
+| [agent-exec-discipline](skills/agent-exec-discipline/SKILL.md) | 元规则：根因三分法、开工五问、验证优先于断言、简化优先于手工构造、重复错误止损 |
+| [sandbox-git-gh-pitfalls](skills/sandbox-git-gh-pitfalls/SKILL.md) | 沙箱里 git/gh 的坑：unborn 分支与 ref 消失、GCM 取 token、push OOM 与 postBuffer、`gh pr merge` 静默失败、push exit 128 无输出时改走 Contents API |
+| [edit-script-pitfalls](skills/edit-script-pitfalls/SKILL.md) | 编辑精确性：heredoc/`python -c` 吃反斜杠与反引号、并行 Edit 静默丢改动、日志追加变覆盖、PowerShell BOM 乱码、Git Bash 盘符路径 |
+| [file-parse-tooling-pitfalls](skills/file-parse-tooling-pitfalls/SKILL.md) | 解析与工具：docx 公式在 `<m:t>` 不在 `<w:t>`、PDF 别手解、别假设工具存在、Glob 空结果复核、无外网时不要重试 |
+| [numeric-solver-discipline](skills/numeric-solver-discipline/SKILL.md) | 数值求解：自适应步进点不能当约束检查点、扫参找最优的上下限纪律、"可复现"该怎么证明 |
+| [docx-final-surgery](skills/docx-final-surgery/SKILL.md) | 对已定稿 Word 做定点手术：OMML 公式批量编号、多子图图题清理、身份信息残留清除、逐字节回读 + 真渲染验证 |
+| [docx-mathtype-extract](skills/docx-mathtype-extract/SKILL.md) | MathType/OLE 公式取数：docx 文本层 → WMF 字节扫描 → `document.xml` 交叉校验的三级回退，附可运行脚本 |
+
+2027-01-01 合并说明：上表后 7 个技能（agent-exec-discipline、sandbox-git-gh-pitfalls、edit-script-pitfalls、file-parse-tooling-pitfalls、numeric-solver-discipline、docx-final-surgery、docx-mathtype-extract）合并自 agent-pitfalls-windows，该仓已归档；合并时只做了结构适配（节号、判定行、frontmatter），实质内容未改写，原条目未记录验证环境的节以复盘声明标注。
 
 ## 结构约定
 
