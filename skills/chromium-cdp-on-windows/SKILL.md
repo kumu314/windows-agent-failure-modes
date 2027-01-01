@@ -14,7 +14,7 @@ agent_created: true
 - **根因**：新版 Chrome（151+ 起）禁止在默认 `User Data` profile 上开调试端口；另外已有实例占用同一 profile 也会合并过去。
 - **对策**：**必须显式指定一个非默认的 `--user-data-dir`**，并先确认没有别的 Chrome 实例占着它：
   ```bash
-  "C:/Program Files/Google/Chrome/Application/chrome.exe" \
+  "<盘符>:/Program Files/Google/Chrome/Application/chrome.exe" \
     --remote-debugging-port=9222 --no-first-run --no-default-browser-check \
     --user-data-dir="<项目外专用目录>/chrome_debug_profile"
   ```
@@ -99,6 +99,11 @@ for i in close_ids:
 - **复测确认（2026-09-18 · Chrome 153）**：计数命令实测有效：`total 6 {'background_page': 2, 'page': 1, 'browser_ui': 2, 'service_worker': 1}`。注意新版 Chrome 的 target 类型比 page/iframe 丰富（出现 `background_page`、`browser_ui`、`service_worker`）——统计时按完整 Counter 打出来，别只看 page 数。
 
 ## 5. 恢复顺序：按代价从低到高，别跳级
+
+- **现象**：浏览器连不上、握手挂起或 `connect_over_cdp` 超时时，若直接跳到重启，代价最高且可能连带丢登录态。
+- **根因**：故障可能分别在进程存活、target 数量、connect 超时三层，跳级处理会把低代价问题做成重启。
+- **对策**：按下面 1→4 的顺序逐级恢复，前一步读数正常才进下一步，重启只作最后手段。
+- **判定**：`/json/version` 有 JSON = 进程还活；`/json/list` 看 target 是否失控；探活成功后再 connect 并给足 timeout；前三步都不过才重启。
 
 1. `curl /json/version` —— 浏览器进程还活着吗。
 2. `curl /json/list` —— target 数是否失控（§4）。

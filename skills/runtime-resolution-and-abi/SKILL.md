@@ -35,7 +35,7 @@ agent_created: true
 ## 2. `py` 启动器会把已卸载的版本继续列给你
 
 - **现象**（本机实测）：`py -0p` 第一行列出 `-V:3.13  C:\<某个早已卸载的目录>\python.exe`，但那个文件**根本不存在**；于是 `py -3` 报
-  `Unable to create process using 'C:\...\python.exe -c print(1)': ???????????`（后面那串问号是被控制台代码页毁掉的中文错误消息，见 windows-text-encoding §3），**退出码 101**。
+  `Unable to create process using 'C:\<...>\python.exe -c print(1)': ???????????`（后面那串问号是被控制台代码页毁掉的中文错误消息，见 windows-text-encoding §3），**退出码 101**。
   同机器上 `py -3.12` 正常，退出码 0。
 - **根因**：启动器读注册表里的版本登记，卸载不干净的残留项照样列出。
 - **对策**：`py -0p` 只当线索；**要跑就用绝对路径**，或明确指到带 `*`（默认）的那一项。脚本、批处理、计划任务里一律写绝对路径解释器，理由见 §4。
@@ -83,6 +83,7 @@ agent_created: true
 ## 6. venv 激活脚本在各 shell 里不一样，未激活不等于安全
 
 - **现象**：`pip install` 装到了全局；或者激活了 venv 但 `python` 仍是系统解释器（PowerShell 执行策略挡了 `Activate.ps1`，命令照样"执行成功"）。
+- **根因**：激活只是 shell 会话里的 PATH 改写，未激活、被执行策略挡下、或激活了但 `python` 仍解析到系统解释器时，`pip` 就装进系统前缀；命令表面成功不证明装进了 venv。
 - **对策**：**不依赖激活状态**，直接用 venv 里的解释器绝对路径 `<venv>\Scripts\python.exe -m pip install ...`、`<venv>\Scripts\python.exe script.py`。同理安装依赖永远走 `python -m pip`，让 pip 和 python 必然同前缀。
 - **判定**：`python -c "import sys; print(sys.prefix, sys.base_prefix)"` —— 两者不同才是 venv 里；相同就是系统解释器，装了也白装到项目环境。
 - **验证于**：Windows 11 家庭中文版 10.0.26200.9457 · Python 3.12.10（`-m venv` 新建，未激活） · 2026-09-21。判定命令两侧各取一次：系统解释器 `sys.prefix == sys.base_prefix`（同一目录）；新建 venv 内的 `<venv>\Scripts\python.exe` 两值不同（`sys.prefix` = venv 根、`sys.base_prefix` = 系统安装目录）。`<venv>\Scripts\python.exe -m pip --version` 报出的 pip 就在 `<venv>\Lib\site-packages\pip`，即"用 venv 解释器走 `-m pip` 必然同前缀"这条对策成立——**全程没有执行任何 Activate 脚本**。**未复测**：`Activate.ps1` 被执行策略拦掉那一岔（属 §7 的范围，本轮没取新读数），以及"激活了但 `python` 仍是系统解释器"的具体现场。

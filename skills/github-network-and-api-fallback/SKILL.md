@@ -12,7 +12,7 @@ agent_created: true
 
 - **现象**：浏览器能开 github.com，`gh` 能调 API，只有 `git push/fetch` 报 `Failed to connect to github.com port 443` / `CONNECT tunnel failed, response 502` / `schannel: server closed abruptly`。
 - **根因**：WinHTTP/WinINet 的系统代理设置不影响 git；git 只认自己的 `http.proxy` 和 `HTTPS_PROXY` 环境变量，而后者在 Schannel 下**有时根本不生效**。
-- **对策**：先查真实端口（很多人默认 7890，实际常不是），再一次性内联传入：
+- **对策**：先查真实端口（很多人默认用代理软件的常见默认端口（下称 <代理端口>），实际常不是），再一次性内联传入：
   ```powershell
   Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" |
     Select-Object ProxyEnable, ProxyServer
@@ -29,6 +29,7 @@ agent_created: true
 ## 2. 分层测，不要整体测：TCP 通 ≠ TLS 通 ≠ 写通道通
 
 - **现象**（一手实测）：`github.com:443` 的 **TCP 握手 0.45 秒就通**，但任何 HTTPS 请求挂到超时（`curl` 返回 `http=000`、exit 28），`git push` exit 128；同一时刻 `api.github.com` 和 `codeload.github.com` **完全正常**，`gh api` 甚至能建成仓库。
+- **根因**：TCP、TLS、写通道是不同层、不同主机——`github.com` 的 TLS 可被中断而 `api.github.com`/`codeload.github.com` 正常，`gh api` 通也不代表 push 通，单层读数推不出整条链路。
 - **误判代价**：看到"gh 能用"就断定"网络没问题、是 push 的命令写错了"，或者看到"端口能连"就去查防火墙——两边都错。
 - **对策**：按层分开测，每层单独出结论：
   ```bash
@@ -40,6 +41,7 @@ agent_created: true
   ```
   `L1 通 + L2 挂` = 该主机的 TLS 被中断，换代理或换协议通道，**别再改 git 参数**。`L2 通但 push 挂` = 问题在写通道，见 §5。
 - **附带结论**：**`gh api` 通不代表 push 通**——它们走的是不同主机、不同协议路径。老规矩：先分层测量，再下诊断。
+- **判定**：L1 TCP 通 + 某主机 L2 `curl` 给 `http=000`/超时 = 该主机 TLS 层断，换代理或协议通道；L2 逐主机都有 HTTP 码而 push 挂 = 写通道问题（转 §5）。判定只认逐层读数，不认"gh 能用/端口能连"的整体印象。
 - **复测确认（2026-09-18）**：L1 实测 `github.com:443` TCP 握手 1.35 秒通；同一轮 L2 逐主机实测 **github.com=200 / api.github.com=200 / codeload.github.com=301，而 `raw.githubusercontent.com=000`（curl exit 28 超时）**——同一分钟四个主机三种结果，"L1 通 + 单主机 L2 挂"再次成立，且挂的是 §3 会提到的那台静态主机。
 - **验证于**：Windows 11 家庭中文版 10.0.26200 · Git Bash 5.2.37 · python 3.12.10 · curl 8.18.0(Schannel) · 2026-09-18
 
@@ -76,17 +78,24 @@ agent_created: true
 ## 5. push 彻底静默：exit 128，stdout/stderr 全空
 
 - **现象**：`git push origin main`、`git push -u origin <b>`、带 `-c http.proxy` 的写法**全部** exit 128 且一个字都不输出，`Start-Process` 重定向捕获也是空；**而 fetch 仍然正常**。即"只读链路通、写链路死"。
+- **根因**：原文未定位到 push 通道静默的单一机制，只实测到 fetch 正常、push exit 128 全空这一分界；所以不修 git 参数，先定链路再降级。
 - **误判**：因为没报错，看起来像"没执行"，于是无限重试、改 remote、rebase——全都没用，而且越动越危险。
 - **对策**：先 30 秒定链路，再降级，且**降级后就固定在 API 通道**：
   ```bash
   curl -s -m 12 -o /dev/null -w '%{http_code}\n' https://api.github.com/user   # 401/403/200 都算通
   ```
   有 HTTP 码 = 网络与凭证都没问题，是 git 的 push 通道坏了 → 直接走 §6 的 Contents API。
+- **判定**：`curl https://api.github.com/user` 有 HTTP 码（401/403/200 都算通）而 push 仍 exit 128 无输出 = git 的 push 通道坏、网络与凭证没问题，走 §6 的 Contents API。
 - **止损线**：静默失败**重试超过 2 次就停**；不要 reset / rebase / 换 remote / `--force` 来"治好 push"——工作树没问题，动得越多风险越大。
 - **复测确认（2026-09-18）**：`curl -s -m 12 -o /dev/null -w '%{http_code}' https://api.github.com/user` 实测返回 **401**（未带 token 的预期码）——"401/403/200 都算通"的 30 秒定链路判定可用；本机静默 push 失败场景本轮未重演（链路正常），止损线规则照旧。
 - **验证于**：Windows 11 家庭中文版 10.0.26200 · Git Bash 5.2.37 · curl 8.18.0(Schannel) · 2026-09-18
 
 ## 6. Contents API 写文件：六个已知边界
+
+- **现象**：push 通道坏了改走 Contents API 写文件时，漏 sha、base64 带换行、命令行过长、空仓库、一次多文件都会让写入失败或本地与远端分叉。
+- **根因**：Contents API 的约束与 git push 不同：已存在文件要带 sha 定位版本、content 要无换行 base64、空仓库没有可挂的初始 commit、一次 PUT 只造一个 commit。
+- **对策**：按下面六个边界写——先取 sha、无换行 base64、大 body 用 `--input`、空仓库先 PUT 一个 README、接受 N 个文件 N 个 commit 并在事后重新 clone 对齐。
+- **判定**：远端 HEAD 等于 PUT 返回的 `commit.sha`，且远端 content 解码后的 sha256 与本地文件相同，两条都过才算推成功（命令见下「验证」段）。
 
 ```bash
 gh api repos/<owner>/<repo>/contents/<path> --jq .sha          # ① 已存在的文件必须带 sha，否则 422
@@ -110,6 +119,11 @@ gh api --method PUT repos/<owner>/<repo>/contents/<path> \
 - **验证于**：Windows 11 家庭中文版 10.0.26200 · Git Bash 5.2.37 · gh 2.97.0 · 2026-09-18
 
 ## 7. 凭证侧的三个静默坑
+
+- **现象**：凭证侧静默失败——token 带 `\r\n` 时每请求 401、`gh` 登录态丢了但 GCM 凭据还在、403/422 只看状态码看不出下一步、私有仓交付链接对外 404。
+- **根因**：token 取出时带行尾、`gh` 与 GCM 是两套登录态、错误答案写在响应体不在状态码、仓库可见性决定对外可访问性，四者都不会在成功信号里自报。
+- **对策**：token 先 `tr -d '\r\n'`；`gh` 登录态丢时切 curl + token 或 `export GH_TOKEN` 复用 GCM；403/422 先读响应体、SHA 动态取；交付链接先确认仓库可见性。下面逐条展开。
+- **判定**：去掉 `\r\n` 后同一请求不再 401 = 行尾问题；`git credential fill` 仍取得到凭据而 `gh auth status` 说未登录 = 只丢了 gh 那套；响应体 `message` 写明原因就按它办；私有仓鉴权 contents 可读、未鉴权访问 404 = 可见性问题。
 
 - **从 `git credential fill` 取出的 token 带 `\r\n`** → 每个 `Authorization: token <...>` 请求 **401**。必须 `| tr -d '\r\n'`。取 token：
   ```bash

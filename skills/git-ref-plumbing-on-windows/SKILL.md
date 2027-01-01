@@ -41,6 +41,7 @@ agent_created: true
 ## 3. 绕开 checkout 切分支 → 上一分支的文件以 staged 形态残留
 
 - **现象**：`read-tree`/`checkout-index` 切完分支，`git status` 里出现不属于当前分支的文件，且是已暂存状态。
+- **根因**：绕开正常 checkout 时 HEAD、索引、工作区没有一起切到目标分支（实测 HEAD 仍在原分支），上一分支文件以已暂存形态残留在 status 里。
 - **对策**：凡是绕开正常 checkout 的手法，收尾固定 `git reset --hard <目标SHA>` + `git status` 双确认。
 - **前提（重要）**：`reset --hard` 只在**工作树本来就该被丢弃**时用；有未提交改动时它会连你的改动一起抹掉。日常回滚优先 `git revert HEAD`（造一条反向提交，历史不断、不丢工作区）；`revert` 因冲突失败时先 `git stash` 再试，仍不行就从上一个提交里把文件内容读出来覆盖回去。
 - **判定**：切完分支 `git status --porcelain` 必须为空，非空就当场处理，别带着脏状态继续干活。
@@ -51,6 +52,7 @@ agent_created: true
 ## 4. worktree 会凭空"删除"文件；恢复命令要先分清索引动没动
 
 - **现象**：`git status` 突然满屏 `D`，但你没执行任何删除动作。
+- **根因**：工作区文件与索引可以被分别动掉——外部删除只动工作区，`read-tree --reset -u <空树>` 连索引一起清；两种状态在 porcelain 首列/第二列的位置不同，恢复命令因此不同。
 - **两态（对策不同，先分清）**：
   - **① 索引完好、只有工作区文件被外部删掉** → porcelain 是 ` D`（未暂存）。`git checkout -- .` 退出码 **0**、porcelain 归 0、文件回来。
   - **② 索引也被清空了**（例如谁跑了 `git read-tree --reset -u <空树>`）→ porcelain 变 `D `（已暂存）。此时 `git checkout -- .` 报 `error: pathspec '.' did not match any file(s) known to git`、**退出码 1**、**一个文件都没恢复**；能用的是 `git checkout HEAD -- .` 与 `git read-tree --reset -u HEAD`，两者实测都把 porcelain 归 0、文件恢复。
@@ -65,6 +67,7 @@ agent_created: true
 - **现象**：`git fetch origin agent/writer/claim` 成功，但 `git log origin/agent/writer/claim` 报 `ambiguous argument`。
 - **根因**：单分支 fetch 不生成对应的远程跟踪引用（偶尔还叠加 §packed-refs 假同步，见 `silent-failure-triage` §4）。
 - **对策**：用 `FETCH_HEAD`——`git log FETCH_HEAD -3`、`git diff origin/main FETCH_HEAD`；要写文件时 `git rev-parse FETCH_HEAD` 一定拿得到值。
+- **判定**：`git rev-parse FETCH_HEAD` 退出码 0 而 `origin/<name>` 解析失败 = 命中本条（跟踪引用没生成、FETCH_HEAD 可用）；用显式 refspec 补建后 `origin/<name>` 能解析则已修复（两档读数见下复测条件）。
 
 - **验证于**：Windows 11 家庭中文版 10.0.26200.9457 · Git Bash 5.2.37 · git 2.53.0.windows.2 · 2026-09-17
 - **复测条件（2026-09-17）**：本现象**取决于 `remote.<name>.fetch` 的 refspec**，不是无条件成立。① 默认 `+refs/heads/*:refs/remotes/origin/*` 下 `git fetch origin agent/writer/claim` 会**建出** `origin/agent/writer/claim`（输出行 `* [new branch]`），`git rev-parse` 退出码 0 ⇒ 不命中；② 收窄成 `+refs/heads/main:refs/remotes/origin/main` 后重跑同一条 fetch，输出只剩 `* branch … -> FETCH_HEAD`，`origin/agent/writer/claim` 解析失败 ⇒ 命中本节。两档下 `git rev-parse FETCH_HEAD` 都退出码 0；用显式 refspec（`refs/heads/<name>:refs/remotes/origin/<name>`）可事后补建跟踪引用。
@@ -72,6 +75,7 @@ agent_created: true
 ## 6. 对象库损坏：别增量救，直接重 clone；旧判据本身是假阴性
 
 - **现象**：读不到对象，而远端明明有这个提交。文案分两档（实测）：**对象文件不存在** → `fatal: git cat-file: could not get object info`；**文件在但字节损坏** → `error: inflate: data stream error (incorrect header check)` + `error: unable to unpack <sha> header`。两种下 `git cat-file -t <sha>` 退出码都是 **128**。（原文引的 `fatal: object <sha> is not a valid object (or nonexistent)` 本机没测到，别拿它当匹配串。）
+- **根因**：本地对象库里该对象缺失或字节损坏（loose 对象文件不存在/内容坏），远端有这个提交也补不回本地这一份。
 - **对策**：重新 `git clone <url> <newdir>`；**旧目录改名留作 `<x>.corrupt-bak`，别直接删**（里面临时产物可能还有价值）。
 - **判定（旧判据已作废）**：~~`git rev-list --objects <sha> | grep -ic missing` 为 0 才算修好~~ —— 实测在三种损坏下它**都返回 0**，包括 blob 真缺失、commit 完好但引用对象没了的情形，拿它当"修好了"会带着坏库继续干活。改用这两条，健康/损坏必然不同值：
   - `git rev-list --objects --missing=print <sha> | grep -c '^?'` → 健康 **0** / 缺一个 blob **1**（并把 `?<sha>` 打出来）；
@@ -83,8 +87,10 @@ agent_created: true
 
 ## 7. `force-with-lease` 报 `stale info`：先 fetch 再试
 
+- **现象**：`git push --force-with-lease` 被拒，报 `! [rejected] HEAD -> main (stale info)`、退出码 **1**（实测取值见下）。
 - **根因**：本地 `.git/refs/remotes/origin/*` 陈旧，而 `--force-with-lease` 正是拿它当"我以为的远端"。
 - **对策**：`git fetch origin` 刷新跟踪引用后重试。要判断真实远端，读 `git rev-parse origin/main` 与 API 返回值对账，别凭印象。
+- **判定**：fetch 前本地 `origin/main` 与远端真实值不一致即命中；fetch 后两者一致、重试 push 退出码 **0** 且输出 `(forced update)` = 已刷新（实测读数见下）。
 
 - **验证于**：Windows 11 家庭中文版 10.0.26200.9457 · Git Bash 5.2.37 · git 2.53.0.windows.2 · 2026-09-17
 - **实测取值**：两个 clone 指向同一个本地 bare 远端；A 再次 push 后，B 的本地 `origin/main` 停在旧值（`aac2dd9`）而远端真实为 `2a561b3`。B 执行 `git push --force-with-lease origin HEAD:refs/heads/main` → `! [rejected] HEAD -> main (stale info)`、退出码 **1**；`git fetch origin` 后本地 `origin/main` 刷新为远端值，重试 → `+ 2a561b3...aeebcf5 HEAD -> main (forced update)`、退出码 **0**，远端确实被覆盖。对账：`git rev-parse origin/main` 与远端 `rev-parse main` 值一致。
@@ -92,12 +98,19 @@ agent_created: true
 ## 8. `git -c` 是顶层选项，写在子命令后面会退化
 
 - **现象**：`git push -c http.proxy=… origin main` 只打印用法，看起来"什么也没发生"。
+- **根因**：`-c` 是 git 的顶层选项，写到子命令后面会被子命令当未知开关，命令在解析阶段就停，远端什么都没建。
 - **对策**：`git -c <opt>=<val> push …`（`-c` 必须在子命令之前）。实测 `git push -c http.proxy=… origin HEAD:refs/heads/<name>` → `error: unknown switch 'c'` + 打印 usage、退出码 **129**，远端确实没建出分支——它不是"什么也没发生"，是连命令都没解析完。把 `-c` 提到子命令之前重跑同一条 → 退出码 **0** 且分支建出（对策本身也被验证过，不是推出来的）。同族另一条 `git -C <dir>` 配 MSYS 形态路径（`<盘符>:/…` 与反斜杠绝对路径）连续 **5 次**全部退出码 **0** 并正确报出分支名，**`cannot change to` 在本机未证实，别按它预防**，只在别的 MSYS/git 组合上再查。
+- **判定**：原写法退出码 **129** + `error: unknown switch 'c'` 即命中，不要当成已执行；把 `-c` 提到子命令前重跑退出码 **0** 且远端分支建出 = 位置问题确诊。
 - **复测注意（实测）**：把 `http://127.0.0.1:<端口>` 这类含 `<` `>` 的占位符值不加引号写进 bash 命令行，`<` 会被当成输入重定向，报 `No such file or directory` 并**静默改掉整条命令**（与本节同族）；占位符值要么加引号，要么写成不带尖括号的串。
 
 - **验证于**：Windows 11 家庭中文版 10.0.26200.9457 · Git Bash 5.2.37 · git 2.53.0.windows.2 · 2026-09-17
 
 ## 9. 暂存与收尾卫生
+
+- **现象**：暂存/收尾时工具杂物被卷进提交、提交落错分支、或多人往同一位置追加冲突——三类都是收尾卫生没做，命令本身不报错。
+- **根因**：`git add -A` 按目录收全部文件、默认分支停在哪就提在哪、同文件同位置追加没有合并余地；工具落下的临时文件与真实改动在目录里同形。
+- **对策**：显式列路径 add、临时文件放仓库外、动手前 `git branch --show-current`、追加分段或分文件；下面三条逐条展开。
+- **判定**：提交后 `git show --stat HEAD` 清单只含预期文件、`git status --porcelain` 归 0；合并预演的冲突/干净两档读数见下实测取值。
 
 - **`git add -A` 会把工具落下的杂物一起提交**。API 查询常把 `*.json` 响应写进仓库目录，`-A` 一次把它们连同事前改动卷进同一个 commit（救回来要靠 `git reset --soft HEAD~1` + `git restore --staged .` + 删文件）。
   - 对策：显式列路径 `git add <文件1> <文件2>`；临时文件写到仓库外；提交后 `git show --stat HEAD` 扫一眼清单。
@@ -111,6 +124,7 @@ agent_created: true
 ## 10. 批量删远端分支：查无 PR ≠ 垃圾
 
 - **现象**：清理"看起来是模板产物"的分支时，差点删掉队友当天刚推的有效工作。
+- **根因**：分支列表默认分页（每页 30 条）会漏，查无 PR 也可能是标签写错或真没合并过，两种形状相同；只看候选名单与空集就删，会把有效工作当垃圾。
 - **对策**：`GET /repos/<o>/<r>/branches?per_page=100` 全量列（**默认每页 30 条会漏**：实测某公共大仓库默认取数恰好回 **30** 条，`Link` 头里 `rel="next"`→page=2、`rel="last"`→page=175，而 `per_page=100` 回 100 条 ⇒ 同一请求两种形态差 **70** 条）→ 对每个候选查 `GET /pulls?state=all&head=<owner>:<branch>` 确认它合并过 → 再删 → 验证终态。删除用带重试的脚本并打印每个 HTTP 码，不要手点。
 - **判定**：`head=` 那条查询是"这分支进没进过主干"的权威依据，**但它对"标签写错"和"真没有 PR"给出同一个形状**（实测：正确标签 → 200、命中 1 条并带 `merged_at`；随便编一个不存在的标签 → 同样 200、命中 **0** 条）。所以**空集之前必须先跑正控**——拿一个你确知有 PR 的分支跑同一条查询看它是否命中，命中了才信下一句的空集；否则一次拼写错误就会被读成"这分支没主，删掉安全"，方向正好反了。拿不准就不删，问一句比恢复便宜。
 - **顺手一条（本轮实测细化）**：`git push --delete` 不稳时改走 API 删 ref（`DELETE /repos/<o>/<r>/git/refs/heads/<name>`）。两条通道的真实形状：

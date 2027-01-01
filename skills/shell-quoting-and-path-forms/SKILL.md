@@ -91,6 +91,7 @@ agent_created: true
 ## 6. `cd /d/xxx` 与含空格路径
 
 - **现象**：`cd /d D:\<work>` 在 Git Bash 里报 `cd: too many arguments`（`/d` 是 cmd.exe 的开关，不是 bash 的）；`cd "D:\<带空格或中文的目录>"` 或带中文的路径被拆成多段。
+- **根因**：`/d` 是 cmd.exe 的开关不是 bash 参数，bash 把它当多余参数；含空格/中文的路径不加引号会被切词拆成多段，目录根本没作为一个参数送到。
 - **对策**：bash 用 `cd "D:/<work>"`（正斜杠 + 盘符 + 引号）；需要 cmd 语义就显式 `cmd /c`。任何含空格/中文的路径**永远加引号**。
 - **判定**：同一命令换 `cd "D:/x"` 形式即成功，可确诊是形态问题而非目录不存在。
 
@@ -112,10 +113,10 @@ agent_created: true
 
 ## 8. 含空格路径传给转发型 CLI：不报错，而是被拆成多个参数
 
-- **现象**：把 `D:\some dir\plugin` 交给一个内部用 `spawn(..., { shell: true })` 转发参数的工具（包管理器、构建器、agent 自己的 CLI 壳），结果清单里凭空多出 `some`、`dir-plugin` 之类的垃圾依赖条目，命令没明确失败。
+- **现象**：把 `<盘符>:\some dir\plugin`（盘符占位，下同）交给一个内部用 `spawn(..., { shell: true })` 转发参数的工具（包管理器、构建器、agent 自己的 CLI 壳），结果清单里凭空多出 `some`、`dir-plugin` 之类的垃圾依赖条目，命令没明确失败。
 - **根因**：Windows 下 `shell: true` 不给含空格参数补引号，cmd 按空格切词。
-- **对策**：① 首选消除空格——取 8.3 短路径再传：`cmd /c "for %I in (\"D:\some dir\") do @echo %~sI"` → `D:\SOME~1`；② 或把工作目录搬到无空格路径；③ 事后务必核对清单文件（`package.json` 等）被写进了什么，逐条撤销，注意别删**本来就存在的同名条目**。
-- **判定（2026-09-21 改写：原判定只覆盖“下游恰好崩掉”那一半，本轮实测它连报错都没有）**：不要等报错，**数 argv**。在转发层前面挂一个打印 `process.argv.length` 的探测脚本，`ARGC` 大于预期参数个数即命中。纯转发路径上外层 `rc=0`、内层 `status=0`、stderr 只有 Node 自己那条拼接警告；至于下游会不会把路径前半截当目录名去用（露出 `D:/some` 这种字样），那是运气，不是判据。
+- **对策**：① 首选消除空格——取 8.3 短路径再传：`cmd /c "for %I in (\"<盘符>:\some dir\") do @echo %~sI"` → `<盘符>:\SOME~1`；② 或把工作目录搬到无空格路径；③ 事后务必核对清单文件（`package.json` 等）被写进了什么，逐条撤销，注意别删**本来就存在的同名条目**。
+- **判定（2026-09-21 改写：原判定只覆盖“下游恰好崩掉”那一半，本轮实测它连报错都没有）**：不要等报错，**数 argv**。在转发层前面挂一个打印 `process.argv.length` 的探测脚本，`ARGC` 大于预期参数个数即命中。纯转发路径上外层 `rc=0`、内层 `status=0`、stderr 只有 Node 自己那条拼接警告；至于下游会不会把路径前半截当目录名去用（露出 `<盘符>:/some` 这种字样），那是运气，不是判据。
 
 - **复测（2026-09-21）：拆词与"静默"两半都成立，而且正斜杠不免疫；短名对策实测能把 `ARGC` 堵回 1**。造一个最小转发层（`spawnSync(node, [探测脚本, 目标路径], { shell: true })`），目标取 `…\some dir\plugin`：
   - `shell:false` 对照组：反斜杠形态与正斜杠形态都是 `ARGC=1`，整串原样到达。
@@ -344,7 +345,7 @@ agent_created: true
 
 - **现象**（同一份含目标串的数据，三种写法各自给出 0 命中）：
   ① `grep -RIl -E '(?!9222)Users' <面>` → **rc=1、stderr 空、0 行**（POSIX ERE 没有 lookahead）。它与"内容真干净"**完全同形**：同一面喂 `grep -RIl -E 'ZZZNOMATCHZZZ'` 得到**逐字段一样**的 rc=1 / stderr 空 / 0 行；把 lookahead 去掉用 `-E 'Users'` 立刻命中 1 个文件。
-  ② `grep -RIl -P` 的模式里反斜杠层数错一位就报 `grep: PCRE does not support \L, \l, \N{name}, \U, or \u`，然后**不产出任何行**（rc=2）。触发点**取决于引号层**，不是"写几个反斜杠看着像"：单引号里 `'C:\Users'`（1 个）就报、`'C:\\Users'` 正常命中；双引号里 `"C:\Users"` 与 `"C:\\Users"` **都报**，要写到 4 个才把 1 个送进引擎。
+  ② `grep -RIl -P` 的模式里反斜杠层数错一位就报 `grep: PCRE does not support \L, \l, \N{name}, \U, or \u`，然后**不产出任何行**（rc=2）。触发点**取决于引号层**，不是"写几个反斜杠看着像"：单引号里 `'<盘符>:\Users'`（1 个）就报、`'<盘符>:\\Users'` 正常命中；双引号里 `"<盘符>:\Users"` 与 `"<盘符>:\\Users"` **都报**（盘符以 `<盘符>` 占位，反斜杠个数照原样数），要写到 4 个才把 1 个送进引擎。
   ③ `grep -RIl -P -f patterns.txt` → `grep: the -P option only supports a single pattern`、rc=2、0 行；而**同一个模式文件**喂 `-E -f` 命中 2 个文件、喂 `-F -f` 命中 1 个。⇒ "为了 lookahead 把引擎换成 PCRE"这一步，会把整组批量规则一起降级成 0 命中。
 - **根因**：**"0 命中"至少四种成因**——内容真干净 / 正则本身写错 / 方言与引擎不匹配 / **数据里根本没有那个形状**。其中只有 ②③ 会在 stderr 与 rc=2 留痕，① 连痕迹都没有；而脚本化扫描最常见的三写法（`2>/dev/null`、`subprocess` 默认不收 stderr、只看 stdout 空不空）恰好把唯一的痕丢掉。
 - **对策**：① 需要 lookahead 就显式 `-P`——实测 `grep -RIl -P '(?!9222)Users'` 同一面命中 1；② `-P` 不吃 `-f`，批量模式改成 while-read 循环、**每条单独 `-e`** 各跑一次；③ 反斜杠不赌层数，**改用字符类** `[/\\]`、`[.]` 替掉字面量转义（实测 `'C:[/\\]Users'` 命中 1）；④ 固定字符串一律 `-F`，禁止任何元字符解释；⑤ **stderr 与 rc 一起进日志**，扫描器的"成功"要求净面 0 命中 **且** 探针命中 **且** rc/stderr 都在预期内。
@@ -358,9 +359,9 @@ agent_created: true
 
 ## 19. Git Bash 把参数位"像路径"的串改写成文件系统路径：判别式是**前导 `/` 且不含 `?`**，与 `=`、与路径是否存在都无关
 
-- **现象（在 gh 身上撞到的）**：`gh api /repos/<o>/<r>/git/ref/heads/main` 不返回 404、也不说没权限，而是报 `invalid API endpoint: "C:/Program Files/Git/repos/<o>/<r>/git/ref/heads/main". Your shell might be rewriting URL paths as filesystem paths. To avoid this, omit the leading slash from the endpoint argument`；同一条命令**去掉前导斜杠**（`gh api repos/<o>/<r>/git/ref/heads/main`）当场返回 sha。bash 侧**没有任何异常痕迹**——改写发生在"传给原生 exe 的那一跳"，不报错、不改退出码。
+- **现象（在 gh 身上撞到的）**：`gh api /repos/<o>/<r>/git/ref/heads/main` 不返回 404、也不说没权限，而是报 `invalid API endpoint: "<盘符>:/Program Files/Git/repos/<o>/<r>/git/ref/heads/main"（盘符占位，下同）. Your shell might be rewriting URL paths as filesystem paths. To avoid this, omit the leading slash from the endpoint argument`；同一条命令**去掉前导斜杠**（`gh api repos/<o>/<r>/git/ref/heads/main`）当场返回 sha。bash 侧**没有任何异常痕迹**——改写发生在"传给原生 exe 的那一跳"，不报错、不改退出码。
 - **判别式（11 例，同一 shell、同一 argv 回显探针，逐格比对送入/收到的 `argv[1]`）**：
-  - **仍被改写**：`/repos/o/r/git/ref/heads/main` → 前缀 `C:/Program Files/Git/…`；**单层** `/repos`；**带 `=`** 的 `/repos/o/r/topics/x=y`；**反斜杠形** `/repos\o\r`（斜杠先归一再前缀）；**带空格** `/repos/o/r/a b`；**路径根本不存在**的 `/nonexistent-zz-<日期>/y`——同一串在 bash 侧用 `[ -e ]` 答"不存在"，而原生进程收到的是 `C:/Program Files/Git/…` ⇒ 改写与存在性无关，也不是"真去找了这个目录"；真实 POSIX 路径 `/d/<…>/temp` → `D:/<…>/temp`、`/c/Windows/System32/where.exe` → `C:/Windows/System32/where.exe`。
+  - **仍被改写**：`/repos/o/r/git/ref/heads/main` → 前缀 `<盘符>:/Program Files/Git/…`；**单层** `/repos`；**带 `=`** 的 `/repos/o/r/topics/x=y`；**反斜杠形** `/repos\o\r`（斜杠先归一再前缀）；**带空格** `/repos/o/r/a b`；**路径根本不存在**的 `/nonexistent-zz-<日期>/y`——同一串在 bash 侧用 `[ -e ]` 答"不存在"，而原生进程收到的是 `<盘符>:/Program Files/Git/…` ⇒ 改写与存在性无关，也不是"真去找了这个目录"；真实 POSIX 路径 `/d/<…>/temp` → `D:/<…>/temp`、`/c/Windows/System32/where.exe` → `<盘符>:/Windows/System32/where.exe`。
   - **不被改写**：**整串含 `?`**（`/repos/o/r/branches?per_page=100`、`/repos/o/r/issues?frag`，有无 `=` 都一样）；**无前导斜杠**（`repos/o/r/git/ref/heads/main` 原样送到）。
   - **与 §7 衔接的一格**：`//F` → 原生进程收到 `/F`（这正是 §7 里 `taskkill //F` 能生效的机制）。
   - ⇒ **唯一稳定的判据 = 前导 `/` 且整串不含 `?`**。**本轮先假设"`?` 或 `=` 有一个就安全"，被 `topics/x=y` 那一例当场证伪**：`=` 完全不参与，`?` 才是开关。
@@ -368,10 +369,10 @@ agent_created: true
 - **对策（按代价排序）**：① **首选去掉前导斜杠**（gh 自己也是这么提示的；只改参数形态，不动任何其他行为）；② 别指望引号：实测探针里的参数**一直是双引号包住的**，照样被改写 ⇒ 转换发生在引号剥离之后；③ 全局开关只在"这一整条命令里没有任何真路径参数"时用，且**先自证无反噬**——同一条命令里带一次 `python -c "import sys,os;print(os.path.exists(sys.argv[1]))" <脚本路径>`，看到 True 才继续。
 - **探针自身的两条坑（本轮踩到，否则读数会假）**：① 第一版把**被测脚本自己的路径也写成 `/d/…` 绝对形态**，于是 `EXCL='*'` 那两格测到的是"python 打不开脚本"而不是"改写有没有发生"，两格作废重跑；改成先 `cd` 进目录、用**相对脚本名**调用，才做到"只有被测参数是绝对形态"。② 判"改没改"要**逐格比对送/收字符串**（`[ "$got" = "$sent" ]`），不要肉眼看斜杠——反斜杠归一那一格肉眼极易漏。
 - **根因（本轮量到的是"哪一跳"，不是"为什么含 `?` 就放行"）**：改写不在 bash 的参数展开阶段，而在 **bash 把 argv 交给目标进程的那一跳，且只对原生 exe 生效**。同一串 `/nonexistent-zz-<日期>/y` 的逐跳读数（第四轮探针）：bash 侧变量展开与 `echo` 回显**原样**、`[ -e ]` 答"不存在"、`echo` 的 rc=0；原生 Windows 版 python 的 `argv[1]` **已是前缀成安装目录形态的改写值**（见上面各格回显）、rc 仍为 0；msys 重链接的 `/usr/bin/env` 在报错正文里回显的是**原样**（rc=127）。⇒ 三条含义：① 转换**不查文件系统**，不存在的伪路径照样被前缀；② 这一跳**不报错、不改退出码**，所以"没报错"根本不是"没被改写"的证据；③ 只有目标是原生 exe 时才中招，msys 自带工具不受影响。至于"含 `?` 就放行"的底层判据，本轮只量到"是什么"，未读 MSYS2 argconv 的源码与文档，不写成已知机制。
-- **判定**：一条参数位字符串会不会被 MSYS 改写，只看两件事——**是否以 `/` 起头**、**整串是否含 `?`**；其余因素（有无 `=`、路径在不在、有无空格、正斜杠还是反斜杠）都不改变结果。⇒ 原生程序收到 `C:/Program Files/Git/…` 这种值时，先按"前导斜杠被 bash 改写"处理，不要去查权限、也不要先去确认路径存不存在。
+- **判定**：一条参数位字符串会不会被 MSYS 改写，只看两件事——**是否以 `/` 起头**、**整串是否含 `?`**；其余因素（有无 `=`、路径在不在、有无空格、正斜杠还是反斜杠）都不改变结果。⇒ 原生程序收到 `<盘符>:/Program Files/Git/…` 这种值时，先按"前导斜杠被 bash 改写"处理，不要去查权限、也不要先去确认路径存不存在。
 - **状态**：**已实测**（11 例判别式 + 四类接收方（bash 展开 / 原生 python / msys 重链接 env / 原生 gh）的逐跳对照 + 两种全局修法的副作用 + 限定模式无效 + gh 前后对照）。**未测**：其他 MSYS2/Cygwin 版本的改写规则与官方文档口径、除 gh 之外其他转发 CLI 的受害面；`MSYS2_ARG_CONV_EXCL` 限定模式无效的根因未查。
 - **验证于**：Windows 11 家庭中文版 10.0.26200.9457（zh-CN）· Git Bash 5.2.37(1)-release(x86_64-pc-msys) · 原生 Windows 版 Python 3.12.10 与 msys 重链接的 `/usr/bin/env`（两者都只做 argv 回显，无副作用）· gh 2.97.0 · 2026-09-23
-  （四轮 temp 内探针，读数文件都在本机一次性 temp 目录里、不随包发布：第一轮 8 例（其中两格因脚本自身路径被改写而作废）、第二轮修法对照 + `os.path.exists` 的 `True / False / False` 三行副作用、第三轮 11 例判别式收口（含"不存在仍改""`//F` → `/F`""`/c/Windows/…` → `C:/Windows/…`"）、第四轮逐跳对照（bash 原样 rc=0 / 原生 python 改写 rc=0 / msys 重链接 env 原样 rc=127）。第四轮里 `where.exe` 那一格因它自己的参数语法先报错、正文又是 gbk 乱码，**读数作废未采用**。gh 那条对照是对本包仓库的一次只读 `gh api`，除此之外无写操作、无对真实系统的改动。）
+  （四轮 temp 内探针，读数文件都在本机一次性 temp 目录里、不随包发布：第一轮 8 例（其中两格因脚本自身路径被改写而作废）、第二轮修法对照 + `os.path.exists` 的 `True / False / False` 三行副作用、第三轮 11 例判别式收口（含"不存在仍改""`//F` → `/F`""`/c/Windows/…` → `<盘符>:/Windows/…`"）、第四轮逐跳对照（bash 原样 rc=0 / 原生 python 改写 rc=0 / msys 重链接 env 原样 rc=127）。第四轮里 `where.exe` 那一格因它自己的参数语法先报错、正文又是 gbk 乱码，**读数作废未采用**。gh 那条对照是对本包仓库的一次只读 `gh api`，除此之外无写操作、无对真实系统的改动。）
 
 ## 20. Git Bash 传输层对内联脚本的两类静默改写：反斜杠折损与 `$` 插值
 
