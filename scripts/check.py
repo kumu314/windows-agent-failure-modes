@@ -174,6 +174,8 @@ def scan_redlines(name, path, text):
 
 def check(pack):
     errs, warns = [], []
+    if not pack:
+        return ["skills/: 没有任何技能目录，不能判定通过"], []
     allnums = {s["num"] for e in pack.values() if not e.get("missing") for s in e["secs"]}
     for name, ent in pack.items():
         if ent.get("missing"):
@@ -223,11 +225,9 @@ def check(pack):
                     warns.append(f"{p} §{s['num']}: 缺环境戳 **验证于**")
             for m in XREF_RE.finditer(seg):
                 tgt, tnum = m.group(1), int(m.group(2))
-                if tgt == name:
-                    continue
                 if tgt not in pack:
                     errs.append(f"{p} §{s['num']}: 引用不存在的技能 {tgt}")
-                elif tnum not in [x["num"] for x in pack[tgt]["secs"]]:
+                elif tnum not in [x["num"] for x in pack[tgt].get("secs", [])]:
                     errs.append(f"{p} §{s['num']}: 引用 {tgt} §{tnum} 不存在")
         remainder = XREF_RE.sub(" ", ent["body"])
         for m in BARE_RE.finditer(remainder):
@@ -428,7 +428,11 @@ def main():
     if args.cmd == "selftest":
         return selftest()
     root = Path(args.root) if args.root else Path(__file__).resolve().parents[1]
-    pack = load(root / "skills")
+    skills_dir = root / "skills"
+    if not skills_dir.is_dir():
+        print(f"ERROR skills 目录不存在：{skills_dir}", file=sys.stderr)
+        return 1
+    pack = load(skills_dir)
     if args.cmd == "stats":
         return stats(pack)
     errs, warns = check(pack)
